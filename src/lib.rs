@@ -2,8 +2,10 @@
 #![warn(missing_docs)]
 #![no_std]
 
+use core::error;
+use core::fmt::{Display, Formatter};
 use core::future::Future;
-
+use thiserror::Error;
 use embedded_io::ReadExactError;
 
 mod fmt;
@@ -25,6 +27,17 @@ pub enum FromHciBytesError {
     /// Value of input did not match valid values.
     InvalidValue,
 }
+
+impl Display for FromHciBytesError {
+    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
+        match self {
+            FromHciBytesError::InvalidSize => write!(f, "invalid size"),
+            FromHciBytesError::InvalidValue => write!(f, "invalid value"),
+        }
+    }
+}
+
+impl error::Error for FromHciBytesError {}
 
 /// A HCI type which can be represented as bytes.
 pub trait AsHciBytes {
@@ -49,7 +62,7 @@ pub trait FromHciBytes<'de>: Sized {
 }
 
 /// Errors from reading HCI data.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum ReadHciError<E: embedded_io::Error> {
     /// Not enough bytes in buffer for reading.
@@ -62,11 +75,13 @@ pub enum ReadHciError<E: embedded_io::Error> {
 
 impl<E: embedded_io::Error> core::fmt::Display for ReadHciError<E> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{:?}", self)
+        match self {
+            ReadHciError::BufferTooSmall => write!(f, "buffer too small"),
+            ReadHciError::InvalidValue => write!(f, "invalid value"),
+            ReadHciError::Read(x) => write!(f, "read failed {x}"),
+        }
     }
 }
-
-impl<E: embedded_io::Error> core::error::Error for ReadHciError<E> {}
 
 impl<E: embedded_io::Error> embedded_io::Error for ReadHciError<E> {
     fn kind(&self) -> embedded_io::ErrorKind {

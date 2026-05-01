@@ -109,6 +109,8 @@ impl core::fmt::Display for Error {
     }
 }
 
+impl core::error::Error for Error {}
+
 impl From<Error> for u8 {
     fn from(value: Error) -> Self {
         value.0.get()
