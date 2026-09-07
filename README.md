@@ -11,6 +11,22 @@ Rust types for the Bluetooth HCI (Host Controller Interface) specification, and 
 
 See [Trouble](https://github.com/embassy-rs/trouble) for an example of using this crate.
 
+# bt-hci-transport
+
+Transport trait that can be implemented to easily opt-in into using the `bt-hci` crate.
+
+# bt-hci-serial
+
+Transport implementation for a split serial bus using the HCI UART transport layer protocol.
+
+# bt-hci-linux
+
+Transport implementation using the Linux HCI socket interface.
+
+# bt-hci-usb
+
+Transport implementation for USB Bluetooth adapters (Core Vol. 4 Part B).
+
 ## Bluetooth UUIDs
 
 The bluetooth specification includes [reference information](https://bitbucket.org/bluetooth-SIG/public/src/main/) for pre-defined UUIDs that can be used to communicate specific services, characteristics, properties, etc of a device.  These are also made available as constants from this crate through the [uuid module](./src/uuid/) for users of this crate.

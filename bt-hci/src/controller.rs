@@ -1,10 +1,13 @@
 //! HCI controller
 
 use core::cell::RefCell;
+use core::convert::Infallible;
 use core::future::{poll_fn, Future};
 use core::mem::MaybeUninit;
+use core::slice;
 use core::task::Poll;
 
+use bt_hci_transport::ReadHciError;
 use cmd::controller_baseband::Reset;
 use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use embassy_sync::signal::Signal;
@@ -16,12 +19,18 @@ use crate::cmd::{Cmd, CmdReturnBuf};
 use crate::event::{CommandComplete, CommandCompleteWithStatus, CommandStatus, EventKind};
 use crate::param::{RemainingBytes, Status};
 use crate::transport::Transport;
-use crate::{cmd, data, ControllerToHostPacket, FixedSizeValue, FromHciBytes, FromHciBytesError};
+use crate::{cmd, data, ControllerToHostPacket, FixedSizeValue, FromHciBytes};
 
 pub mod blocking;
 
 /// Trait representing a HCI controller which supports async operations.
 pub trait Controller: ErrorType {
+    /// Type of the buffer
+    type Buffer<'a>;
+
+    /// Allocate a buffer
+    fn alloc_buf(&self) -> Result<Self::Buffer<'_>, Self::Error>;
+
     /// Write ACL data to the controller.
     fn write_acl_data(&self, packet: &data::AclPacket) -> impl Future<Output = Result<(), Self::Error>>;
     /// Write Sync data to the controller.
@@ -30,7 +39,10 @@ pub trait Controller: ErrorType {
     fn write_iso_data(&self, packet: &data::IsoPacket) -> impl Future<Output = Result<(), Self::Error>>;
 
     /// Read a valid HCI packet from the controller.
-    fn read<'a>(&self, buf: &'a mut [u8]) -> impl Future<Output = Result<ControllerToHostPacket<'a>, Self::Error>>;
+    fn read<'a>(
+        &self,
+        buf: &'a mut Self::Buffer<'_>,
+    ) -> impl Future<Output = Result<ControllerToHostPacket<'a>, Self::Error>>;
 }
 
 /// Marker trait for declaring that a controller supports a given HCI command.
@@ -77,8 +89,15 @@ where
 impl<T, const SLOTS: usize> Controller for ExternalController<T, SLOTS>
 where
     T: Transport,
-    T::Error: From<FromHciBytesError>,
+    T::Error: From<ReadHciError<Infallible>>,
 {
+    type Buffer<'a> = [u8; 259];
+
+    #[inline]
+    fn alloc_buf(&self) -> Result<Self::Buffer<'_>, Self::Error> {
+        Ok([0u8; 259])
+    }
+
     async fn write_acl_data(&self, packet: &data::AclPacket<'_>) -> Result<(), Self::Error> {
         self.transport.write(packet).await?;
         Ok(())
@@ -94,20 +113,20 @@ where
         Ok(())
     }
 
-    async fn read<'a>(&self, buf: &'a mut [u8]) -> Result<ControllerToHostPacket<'a>, Self::Error> {
+    async fn read<'a>(&self, buf: &'a mut Self::Buffer<'_>) -> Result<ControllerToHostPacket<'a>, Self::Error> {
         loop {
             {
                 // Safety: we will not hold references across loop iterations.
-                let buf = unsafe { core::slice::from_raw_parts_mut(buf.as_mut_ptr(), buf.len()) };
+                let buf = unsafe { slice::from_raw_parts_mut(buf as *mut u8, buf.len()) };
                 let value = self.transport.read(&mut buf[..]).await?;
                 match value {
                     ControllerToHostPacket::Event(ref event) => match event.kind {
                         EventKind::CommandComplete => {
-                            let e = CommandComplete::from_hci_bytes_complete(event.data)?;
+                            let e = CommandComplete::from_hci_bytes_complete(event.data).map_err(ReadHciError::from)?;
                             if !e.has_status() {
                                 return Ok(value);
                             }
-                            let e: CommandCompleteWithStatus = e.try_into()?;
+                            let e: CommandCompleteWithStatus = e.try_into().map_err(ReadHciError::from)?;
                             self.slots.complete(
                                 e.cmd_opcode,
                                 e.status,
@@ -117,7 +136,7 @@ where
                             continue;
                         }
                         EventKind::CommandStatus => {
-                            let e = CommandStatus::from_hci_bytes_complete(event.data)?;
+                            let e = CommandStatus::from_hci_bytes_complete(event.data).map_err(ReadHciError::from)?;
                             self.slots
                                 .complete(e.cmd_opcode, e.status, e.num_hci_cmd_pkts as usize, &[]);
                             continue;
@@ -134,8 +153,15 @@ where
 impl<T, const SLOTS: usize> blocking::Controller for ExternalController<T, SLOTS>
 where
     T: crate::transport::blocking::Transport,
-    T::Error: From<FromHciBytesError>,
+    T::Error: From<ReadHciError<Infallible>>,
 {
+    type Buffer<'a> = [u8; 259];
+
+    #[inline]
+    fn alloc_buf(&self) -> Result<Self::Buffer<'_>, Self::Error> {
+        Ok([0u8; 259])
+    }
+
     fn write_acl_data(&self, packet: &data::AclPacket<'_>) -> Result<(), Self::Error> {
         loop {
             match self.try_write_acl_data(packet) {
@@ -166,10 +192,10 @@ where
         }
     }
 
-    fn read<'a>(&self, buf: &'a mut [u8]) -> Result<ControllerToHostPacket<'a>, Self::Error> {
+    fn read<'a>(&self, buf: &'a mut Self::Buffer<'_>) -> Result<ControllerToHostPacket<'a>, Self::Error> {
         loop {
             // Safety: we will not hold references across loop iterations.
-            let buf = unsafe { core::slice::from_raw_parts_mut(buf.as_mut_ptr(), buf.len()) };
+            let buf = unsafe { &mut *(buf as *mut _) };
             match self.try_read(buf) {
                 Err(blocking::TryError::Busy) => {}
                 Err(blocking::TryError::Error(e)) => return Err(e),
@@ -193,20 +219,23 @@ where
         Ok(())
     }
 
-    fn try_read<'a>(&self, buf: &'a mut [u8]) -> Result<ControllerToHostPacket<'a>, blocking::TryError<Self::Error>> {
+    fn try_read<'a>(
+        &self,
+        buf: &'a mut Self::Buffer<'_>,
+    ) -> Result<ControllerToHostPacket<'a>, blocking::TryError<Self::Error>> {
         loop {
             {
                 // Safety: we will not hold references across loop iterations.
-                let buf = unsafe { core::slice::from_raw_parts_mut(buf.as_mut_ptr(), buf.len()) };
+                let buf = unsafe { slice::from_raw_parts_mut(buf as *mut u8, buf.len()) };
                 let value = self.transport.read(&mut buf[..])?;
                 match value {
                     ControllerToHostPacket::Event(ref event) => match event.kind {
                         EventKind::CommandComplete => {
-                            let e = CommandComplete::from_hci_bytes_complete(event.data)?;
+                            let e = CommandComplete::from_hci_bytes_complete(event.data).map_err(ReadHciError::from)?;
                             if !e.has_status() {
                                 return Ok(value);
                             }
-                            let e: CommandCompleteWithStatus = e.try_into()?;
+                            let e: CommandCompleteWithStatus = e.try_into().map_err(ReadHciError::from)?;
                             self.slots.complete(
                                 e.cmd_opcode,
                                 e.status,
@@ -216,7 +245,7 @@ where
                             continue;
                         }
                         EventKind::CommandStatus => {
-                            let e = CommandStatus::from_hci_bytes_complete(event.data)?;
+                            let e = CommandStatus::from_hci_bytes_complete(event.data).map_err(ReadHciError::from)?;
                             self.slots
                                 .complete(e.cmd_opcode, e.status, e.num_hci_cmd_pkts as usize, &[]);
                             continue;
@@ -235,7 +264,7 @@ where
     T: Transport,
     C: cmd::SyncCmd,
     C::Return: FixedSizeValue,
-    T::Error: From<FromHciBytesError>,
+    T::Error: From<ReadHciError<Infallible>>,
 {
     async fn exec(&self, cmd: &C) -> Result<C::Return, cmd::Error<Self::Error>> {
         let mut retval: C::ReturnBuf = C::ReturnBuf::new();
@@ -266,7 +295,7 @@ impl<T, C, const SLOTS: usize> ControllerCmdAsync<C> for ExternalController<T, S
 where
     T: Transport,
     C: cmd::AsyncCmd,
-    T::Error: From<FromHciBytesError>,
+    T::Error: for<'a> From<ReadHciError<Infallible>>,
 {
     async fn exec(&self, cmd: &C) -> Result<(), cmd::Error<Self::Error>> {
         let (slot, idx) = self.slots.acquire(C::OPCODE, &mut []).await;
@@ -423,6 +452,8 @@ impl<F: FnOnce()> Drop for OnDrop<F> {
 
 #[cfg(test)]
 mod tests {
+    use bt_hci_transport::{PacketKind, PacketToController, PacketToHost};
+
     use super::*;
 
     pub struct TestTransport<'d> {
@@ -440,8 +471,8 @@ mod tests {
 
     impl core::error::Error for Error {}
 
-    impl From<FromHciBytesError> for Error {
-        fn from(_: FromHciBytesError) -> Self {
+    impl From<ReadHciError<Infallible>> for Error {
+        fn from(_: ReadHciError<Infallible>) -> Self {
             Self
         }
     }
@@ -455,17 +486,20 @@ mod tests {
         }
     }
     impl Transport for TestTransport<'_> {
-        fn read<'a>(&self, rx: &'a mut [u8]) -> impl Future<Output = Result<ControllerToHostPacket<'a>, Self::Error>> {
+        fn read<'a, P: PacketToHost<'a>>(&self, rx: &'a mut [u8]) -> impl Future<Output = Result<P, Self::Error>> {
             async {
                 let to_read = rx.len().min(self.rx.len());
-
-                rx[..to_read].copy_from_slice(&self.rx[..to_read]);
-                let pkt = ControllerToHostPacket::from_hci_bytes_complete(&rx[..to_read])?;
+                let mut reader = &self.rx[..to_read];
+                let kind = PacketKind::read(&mut reader)?;
+                let pkt = P::read_hci(kind, &mut reader, rx)?;
+                if !reader.is_empty() {
+                    return Err(Error);
+                }
                 Ok(pkt)
             }
         }
 
-        fn write<T: crate::HostToControllerPacket>(&self, _val: &T) -> impl Future<Output = Result<(), Self::Error>> {
+        fn write<T: PacketToController>(&self, _val: &T) -> impl Future<Output = Result<(), Self::Error>> {
             async { todo!() }
         }
     }
@@ -480,8 +514,8 @@ mod tests {
         };
         let c: ExternalController<_, 10> = ExternalController::new(t);
 
-        let mut rx = [0; 255];
-        let pkt = c.read(&mut rx).await;
+        let mut buf = c.alloc_buf().unwrap();
+        let pkt = c.read(&mut buf).await;
         assert!(pkt.is_ok());
     }
 }

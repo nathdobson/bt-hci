@@ -1,6 +1,66 @@
 use super::param;
+use crate::{FixedSizeValue, FromHciBytes};
+
+/// A single page of extended LMP features.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[repr(u8)]
+pub enum LmpFeaturePage {
+    /// Page 0 of the LmpFeatureMask.
+    Page0(LmpFeatureMask),
+    /// Page 1 of the LmpFeatureMask.
+    Page1(LmpFeatureMaskPage1),
+    /// Page 2 of the LmpFeatureMask.
+    Page2(LmpFeatureMaskPage2),
+    /// An unknown page.
+    Unknown([u8; 8]),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[repr(C)]
+struct ExtendedLmpFeaturesRaw {
+    page_number: u8,
+    max_page_number: u8,
+    features: [u8; 8],
+}
+
+/// Return parameters of the Read Local/Remote Extended Features commands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[repr(transparent)]
+pub struct ExtendedLmpFeatures(ExtendedLmpFeaturesRaw);
+
+unsafe impl FixedSizeValue for ExtendedLmpFeatures {
+    fn is_valid(_data: &[u8]) -> bool {
+        true
+    }
+}
+
+impl ExtendedLmpFeatures {
+    /// Returns the feature page.
+    pub fn lmp_feature_page(&self) -> LmpFeaturePage {
+        match self.0.page_number {
+            0 => LmpFeaturePage::Page0(LmpFeatureMask::from_hci_bytes(&self.0.features).unwrap().0),
+            1 => LmpFeaturePage::Page1(LmpFeatureMaskPage1::from_hci_bytes(&self.0.features).unwrap().0),
+            2 => LmpFeaturePage::Page2(LmpFeatureMaskPage2::from_hci_bytes(&self.0.features).unwrap().0),
+            _ => LmpFeaturePage::Unknown(self.0.features),
+        }
+    }
+
+    /// Returns the maximum page number containing non-zero bits.
+    pub fn max_page_number(&self) -> u8 {
+        self.0.max_page_number
+    }
+
+    /// Returns the page number of the returned features.
+    pub fn page_number(&self) -> u8 {
+        self.0.page_number
+    }
+}
 
 param! {
+    /// [📖](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core_v6.3/out/en/br-edr-controller/link-manager-protocol-specification.html#UUID-c1d8d04b-edcc-8fea-a3f6-f41b520a03de)
     bitfield LmpFeatureMask[8] {
         (0, supports_3_slot_packets, set_3_slot_packets);
         (1, supports_5_slot_packets, set_5_slot_packets);
@@ -61,6 +121,33 @@ param! {
 }
 
 param! {
+    /// [📖](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core_v6.3/out/en/br-edr-controller/link-manager-protocol-specification.html#UUID-c1d8d04b-edcc-8fea-a3f6-f41b520a03de)
+    bitfield LmpFeatureMaskPage1[8] {
+        (0, supports_secure_simple_pairing_host, set_secure_simple_pairing_host);
+        (1, supports_le_host, set_le_host);
+        (3, supports_secure_connections_host, set_secure_connections_host);
+    }
+}
+
+param! {
+    /// [📖](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core_v6.3/out/en/br-edr-controller/link-manager-protocol-specification.html#UUID-c1d8d04b-edcc-8fea-a3f6-f41b520a03de)
+    bitfield LmpFeatureMaskPage2[8] {
+        (0, supports_connectionless_peripheral_broadcast_transmitter, set_connectionless_peripheral_broadcast_transmitter);
+        (1, supports_connectionless_peripheral_broadcast_receiver, set_connectionless_peripheral_broadcast_receiver);
+        (2, supports_synchronization_train, set_synchronization_train);
+        (3, supports_synchronization_scan, set_synchronization_scan);
+        (4, supports_hci_inquiry_response_notification_event, set_hci_inquiry_response_notification_event);
+        (5, supports_generalized_interlaced_scan, set_generalized_interlaced_scan);
+        (6, supports_coarse_clock_adjustment, set_coarse_clock_adjustment);
+        (8, supports_secure_connections_controller, set_secure_connections_controller);
+        (9, supports_ping, set_ping);
+        (10, supports_slot_availability_mask, set_slot_availability_mask);
+        (11, supports_train_nudging, set_train_nudging);
+    }
+}
+
+param! {
+    /// [📖](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core_v6.3/out/en/low-energy-controller/link-layer-specification.html#UUID-56ada5ed-4ae3-acee-198f-27ead57d86f1)
     bitfield LeFeatureMask[8] {
         (0, supports_le_encryption, set_le_encryption);
         (1, supports_conn_parameters_request_procedure, set_conn_parameters_request_procedure);
@@ -105,5 +192,26 @@ param! {
         (41, supports_adv_coding_selection_host_support, set_adv_coding_selection_host_support);
         (43, supports_periodic_adv_with_resp_advertiser, set_periodic_adv_with_resp_advertiser);
         (44, supports_periodic_adv_with_resp_scanner, set_periodic_adv_with_resp_scanner);
+        (45, supports_unsegmented_framed_mode, set_unsegmented_framed_mode);
+        (46, supports_channel_sounding, set_channel_sounding);
+        (47, supports_channel_sounding_host, set_channel_sounding_host);
+        (48, supports_channel_sounding_tone_quality_indication, set_channel_sounding_tone_quality_indication);
+        (63, supports_ll_extended_feature_set, set_ll_extended_feature_set);
+    }
+}
+
+param! {
+    /// [📖](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core_v6.3/out/en/low-energy-controller/link-layer-specification.html#UUID-56ada5ed-4ae3-acee-198f-27ead57d86f1)
+    bitfield LeFeatureMaskPage1[8] {
+        (0, supports_monitoring_advertisers, set_monitoring_advertisers);
+        (1, supports_frame_space_update, set_frame_space_update);
+        (2, supports_utp_ota_mode, set_utp_ota_mode);
+        (3, supports_utp_hci_mode, set_utp_hci_mode);
+        (4, ll_ota_utp_ind_max_length_bit_68, set_ll_ota_utp_ind_max_length_bit_68);
+        (5, ll_ota_utp_ind_max_length_bit_69, set_ll_ota_utp_ind_max_length_bit_69);
+        (8, supports_shorter_connection_intervals, set_shorter_connection_intervals);
+        (9, supports_shorter_connection_intervals_host, set_shorter_connection_intervals_host);
+        (10, supports_le_flushable_acl_data, set_le_flushable_acl_data);
+        (11, supports_channel_sounding_enhancement_1, set_channel_sounding_enhancement_1);
     }
 }
